@@ -788,21 +788,48 @@ static esp_err_t provision_post_handler(httpd_req_t *req) {
     }
 
     ESP_LOGI(TAG, "Saved Wi-Fi credentials for SSID: %s", ssid);
+
+    CameraI2cStatus camera = {};
+    const esp_err_t cam_err = camera_i2c_client_provision_wifi_and_read(
+        ssid,
+        password,
+        CAMERA_I2C_PROVISION_WIFI,
+        &camera);
+    const bool cam_synced = (cam_err == ESP_OK || cam_err == ESP_ERR_TIMEOUT || camera.reachable);
+    if (cam_synced) {
+        ESP_LOGI(TAG, "Auto-synced Wi-Fi credentials to I2C camera (err=%s, ip=%s)",
+                 esp_err_to_name(cam_err),
+                 camera.ip[0] != '\0' ? camera.ip : "--");
+    } else {
+        ESP_LOGW(TAG, "I2C camera Wi-Fi auto-sync skipped/failed: %s", esp_err_to_name(cam_err));
+    }
+
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     if (is_lang_en(lang)) {
         httpd_resp_sendstr(
             req,
-            "<html><body style='font-family:Segoe UI,sans-serif;padding:24px;'>"
-            "<h2>Wi-Fi saved</h2>"
-            "<p>The device is restarting now. Reconnect to the target Wi-Fi and then use the device normally.</p>"
-            "</body></html>");
+            cam_synced
+                ? "<html><body style='font-family:Segoe UI,sans-serif;padding:24px;'>"
+                  "<h2>Wi-Fi saved</h2>"
+                  "<p>Credentials have also been synced to the onboard camera via I2C.</p>"
+                  "<p>The device is restarting now. Reconnect to the target Wi-Fi and then use the device normally.</p>"
+                  "</body></html>"
+                : "<html><body style='font-family:Segoe UI,sans-serif;padding:24px;'>"
+                  "<h2>Wi-Fi saved</h2>"
+                  "<p>The device is restarting now. Reconnect to the target Wi-Fi and then use the device normally.</p>"
+                  "</body></html>");
     } else {
         httpd_resp_sendstr(
             req,
-            "<html><body style='font-family:Segoe UI,PingFang SC,sans-serif;padding:24px;'>"
-            "<h2>Wi-Fi 已保存</h2>"
-            "<p>设备正在重启，请切换回目标 Wi-Fi，随后即可正常使用设备。</p>"
-            "</body></html>");
+            cam_synced
+                ? "<html><body style='font-family:Segoe UI,PingFang SC,sans-serif;padding:24px;'>"
+                  "<h2>Wi-Fi 已保存（已自动同步摄像头）</h2>"
+                  "<p>Wi-Fi 凭据已通过 I2C 自动同步至机载摄像头，设备正在重启，请切换回目标 Wi-Fi 后正常使用。</p>"
+                  "</body></html>"
+                : "<html><body style='font-family:Segoe UI,PingFang SC,sans-serif;padding:24px;'>"
+                  "<h2>Wi-Fi 已保存</h2>"
+                  "<p>设备正在重启，请切换回目标 Wi-Fi，随后即可正常使用设备。</p>"
+                  "</body></html>");
     }
 
     xTaskCreate(restart_after_delay_task, "wifi_restart", 2048, NULL, 3, NULL);

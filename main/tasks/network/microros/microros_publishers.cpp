@@ -1,5 +1,6 @@
 #include "microros_internal.h"
 #include "microros_time_sync.h"
+#include "camera_i2c_client.h"
 
 namespace microros {
 
@@ -47,24 +48,48 @@ static bool build_wifi_config_payload(char *ssid_out, size_t ssid_out_size) {
 
     char ssid[33] = {};
     char password[65] = {};
-    if (wifi_load_sta_credentials_or_default(ssid, sizeof(ssid), password, sizeof(password)) != ESP_OK ||
-        ssid[0] == '\0') {
+    const bool has_wifi =
+        wifi_load_sta_credentials_or_default(ssid, sizeof(ssid), password, sizeof(password)) == ESP_OK &&
+        ssid[0] != '\0';
+
+    CameraI2cStatus camera = {};
+    const bool has_camera =
+        camera_i2c_client_get_cached_status(&camera) == ESP_OK &&
+        camera.reachable &&
+        camera.valid &&
+        camera.stream_url[0] != '\0';
+
+    if (!has_wifi && !has_camera) {
         return false;
     }
 
     size_t offset = 0;
     s_wifi_config_data[0] = '\0';
     bool ok = append_json_literal(s_wifi_config_data, sizeof(s_wifi_config_data), &offset, "{\"ssid\":\"");
-    ok = ok && append_json_escaped(s_wifi_config_data, sizeof(s_wifi_config_data), &offset, ssid);
+    ok = ok && append_json_escaped(s_wifi_config_data, sizeof(s_wifi_config_data), &offset, has_wifi ? ssid : "");
     ok = ok && append_json_literal(s_wifi_config_data, sizeof(s_wifi_config_data), &offset, "\",\"password\":\"");
-    ok = ok && append_json_escaped(s_wifi_config_data, sizeof(s_wifi_config_data), &offset, password);
-    ok = ok && append_json_literal(s_wifi_config_data, sizeof(s_wifi_config_data), &offset, "\"}");
+    ok = ok && append_json_escaped(s_wifi_config_data, sizeof(s_wifi_config_data), &offset, has_wifi ? password : "");
+    ok = ok && append_json_literal(s_wifi_config_data, sizeof(s_wifi_config_data), &offset, "\"");
+
+    if (has_camera) {
+        ok = ok && append_json_literal(s_wifi_config_data, sizeof(s_wifi_config_data), &offset, ",\"camera_stream_url\":\"");
+        ok = ok && append_json_escaped(s_wifi_config_data, sizeof(s_wifi_config_data), &offset, camera.stream_url);
+        ok = ok && append_json_literal(s_wifi_config_data, sizeof(s_wifi_config_data), &offset, "\",\"camera_ip\":\"");
+        ok = ok && append_json_escaped(s_wifi_config_data, sizeof(s_wifi_config_data), &offset, camera.ip);
+        ok = ok && append_json_literal(s_wifi_config_data, sizeof(s_wifi_config_data), &offset, "\",\"camera_name\":\"");
+        ok = ok && append_json_escaped(s_wifi_config_data, sizeof(s_wifi_config_data), &offset, camera.name);
+        ok = ok && append_json_literal(s_wifi_config_data, sizeof(s_wifi_config_data), &offset, "\",\"camera_mode\":\"");
+        ok = ok && append_json_escaped(s_wifi_config_data, sizeof(s_wifi_config_data), &offset, camera.mode);
+        ok = ok && append_json_literal(s_wifi_config_data, sizeof(s_wifi_config_data), &offset, "\"");
+    }
+
+    ok = ok && append_json_literal(s_wifi_config_data, sizeof(s_wifi_config_data), &offset, "}");
     if (!ok) {
         s_wifi_config_data[0] = '\0';
         return false;
     }
 
-    snprintf(ssid_out, ssid_out_size, "%s", ssid);
+    snprintf(ssid_out, ssid_out_size, "%s", has_wifi ? ssid : "");
     return true;
 }
 

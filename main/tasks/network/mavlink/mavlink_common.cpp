@@ -11,6 +11,7 @@
 #include "msg/battery_msg.h"
 #include "board.h"
 #include "wifi_app.h"
+#include "camera_i2c_client.h"
 
 #include "esp_heap_caps.h"
 #include "esp_flash.h"
@@ -602,6 +603,50 @@ static void SendWifiConfigAp(
     SendMavlinkMessage(route, wifi_msg);
 }
 
+static void SendVideoStreamInformation(
+    const MavlinkTxRoute &route,
+    uint8_t sys_id,
+    uint8_t comp_id) {
+    CameraI2cStatus camera = {};
+    if (camera_i2c_client_get_cached_status(&camera) != ESP_OK ||
+        !camera.reachable ||
+        !camera.valid ||
+        camera.stream_url[0] == '\0') {
+        return;
+    }
+
+    char name[MAVLINK_MSG_VIDEO_STREAM_INFORMATION_FIELD_NAME_LEN] = {0};
+    char uri[MAVLINK_MSG_VIDEO_STREAM_INFORMATION_FIELD_URI_LEN] = {0};
+    snprintf(name, sizeof(name), "%s", camera.name[0] != '\0' ? camera.name : "ESP32-CAM");
+    snprintf(uri, sizeof(uri), "%s", camera.stream_url);
+
+    const uint8_t stream_type =
+        (strncmp(uri, "rtsp://", 7) == 0 || strncmp(uri, "rtsps://", 8) == 0)
+            ? VIDEO_STREAM_TYPE_RTSP
+            : VIDEO_STREAM_TYPE_MPEG_TS;
+
+    mavlink_message_t video_msg;
+    mavlink_msg_video_stream_information_pack(
+        sys_id,
+        comp_id,
+        &video_msg,
+        1,
+        1,
+        stream_type,
+        VIDEO_STREAM_STATUS_FLAGS_RUNNING,
+        20.0f,
+        0,
+        0,
+        0,
+        0,
+        0,
+        name,
+        uri,
+        VIDEO_STREAM_ENCODING_UNKNOWN,
+        1);
+    SendMavlinkMessage(route, video_msg);
+}
+
 static void SendOnboardComputerStatus(
     const MavlinkTxRoute &route,
     uint8_t sys_id,
@@ -1057,6 +1102,7 @@ void mavlink_common_publish(
             SendSysStatus(tx_route, sys_id, comp_id, battery_state, has_battery);
             SendBatteryStatus(tx_route, sys_id, comp_id, battery_state, has_battery);
             SendWifiConfigAp(tx_route, sys_id, comp_id);
+            SendVideoStreamInformation(tx_route, sys_id, comp_id);
 
             if (!state->component_info_sent) {
                 char vendor_name[32] = {0};
