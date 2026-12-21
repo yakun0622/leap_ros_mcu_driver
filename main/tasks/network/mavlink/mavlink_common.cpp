@@ -617,8 +617,11 @@ static void SendVideoStreamInformation(
 
     char name[MAVLINK_MSG_VIDEO_STREAM_INFORMATION_FIELD_NAME_LEN] = {0};
     char uri[MAVLINK_MSG_VIDEO_STREAM_INFORMATION_FIELD_URI_LEN] = {0};
-    snprintf(name, sizeof(name), "%s", camera.name[0] != '\0' ? camera.name : "ESP32-CAM");
-    snprintf(uri, sizeof(uri), "%s", camera.stream_url);
+    const char *src_name = camera.name[0] != '\0' ? camera.name : "ESP32-CAM";
+    const size_t name_len = strnlen(src_name, sizeof(name) - 1);
+    memcpy(name, src_name, name_len);
+    const size_t uri_len = strnlen(camera.stream_url, sizeof(uri) - 1);
+    memcpy(uri, camera.stream_url, uri_len);
 
     const uint8_t stream_type =
         (strncmp(uri, "rtsp://", 7) == 0 || strncmp(uri, "rtsps://", 8) == 0)
