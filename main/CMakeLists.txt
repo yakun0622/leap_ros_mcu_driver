@@ -66,6 +66,7 @@ idf_component_register(
         battery_adc
         camera_i2c_client
         i2c_bus_lock
+        json
         mavlink_lib
         micro_ros_espidf_component
     PRIV_REQUIRES

@@ -107,23 +107,66 @@ if [[ -n "$MIRROR_PREFIX" && "${MIRROR_PREFIX: -1}" != "/" ]]; then
     MIRROR_PREFIX="${MIRROR_PREFIX}/"
 fi
 
-# 1. 查找可用的 esptool
+# 1. 查找支持 esp32s3 的 esptool（跳过 apt 旧版 esptool 2.x）
+esptool_supports_s3() {
+    "$@" --help 2>&1 | grep -qi "esp32s3"
+}
+
+find_valid_esptool() {
+    local candidates=(
+        "/usr/local/bin/esptool.py"
+        "/usr/local/bin/esptool"
+        "${HOME:-/root}/.local/bin/esptool.py"
+        "${HOME:-/root}/.local/bin/esptool"
+    )
+    local bin
+    for bin in "${candidates[@]}"; do
+        if [[ -x "$bin" ]] && esptool_supports_s3 "$bin"; then
+            ESPTOOL_CMD=("$bin")
+            return 0
+        fi
+    done
+    if python3 -m esptool version >/dev/null 2>&1 && esptool_supports_s3 python3 -m esptool; then
+        ESPTOOL_CMD=(python3 -m esptool)
+        return 0
+    fi
+    if command -v esptool.py >/dev/null 2>&1 && esptool_supports_s3 esptool.py; then
+        ESPTOOL_CMD=(esptool.py)
+        return 0
+    fi
+    if command -v esptool >/dev/null 2>&1 && esptool_supports_s3 esptool; then
+        ESPTOOL_CMD=(esptool)
+        return 0
+    fi
+    return 1
+}
+
 ESPTOOL_CMD=()
-if python3 -m esptool version >/dev/null 2>&1; then
-    ESPTOOL_CMD=(python3 -m esptool)
-elif command -v esptool.py >/dev/null 2>&1; then
-    ESPTOOL_CMD=(esptool.py)
-elif command -v esptool >/dev/null 2>&1; then
-    ESPTOOL_CMD=(esptool)
-else
-    log_error "未找到 esptool，请先安装: pip3 install esptool 或 sudo apt install esptool"
-    exit 1
+if ! find_valid_esptool; then
+    log_warn "当前系统未找到支持 esp32s3 的 esptool（apt 自带旧版 2.x 不支持 ESP32-S3），正在尝试通过 pip3 自动升级 esptool..."
+    if command -v pip3 >/dev/null 2>&1; then
+        pip3 install --upgrade "esptool>=4.7,<5" >/dev/null 2>&1 \
+            || pip3 install --break-system-packages --upgrade "esptool>=4.7,<5" >/dev/null 2>&1 \
+            || true
+    elif python3 -m pip --version >/dev/null 2>&1; then
+        python3 -m pip install --upgrade "esptool>=4.7,<5" >/dev/null 2>&1 \
+            || python3 -m pip install --break-system-packages --upgrade "esptool>=4.7,<5" >/dev/null 2>&1 \
+            || true
+    fi
+    if ! find_valid_esptool; then
+        log_error "未找到支持 esp32s3 的 esptool（请勿使用 apt 旧版 2.x），请在上位机执行:"
+        log_error "  pip3 install --upgrade 'esptool>=4.7,<5'  (如提示 externally-managed 请加 --break-system-packages)"
+        exit 1
+    fi
+    log_info "已自动就绪新版 esptool: ${ESPTOOL_CMD[*]}"
 fi
 
 # 2. 状态记录与退出恢复钩子
 STOPPED_SERVICE=""
 STOPPED_W152D_AGENT="false"
 STOPPED_RAW_CMD=""
+STOPPED_RAW_ARGV=()
+PAUSED_PARENT_PIDS=()
 STOPPED_BRIDGE_SERVICE=""
 STOPPED_BRIDGE_ARGV=()
 BRIDGE_SYMLINK_PATH=""
@@ -156,13 +199,25 @@ cleanup() {
         fi
     fi
 
+    if [[ ${#PAUSED_PARENT_PIDS[@]} -gt 0 ]]; then
+        log_info "恢复已暂停的守护父进程 (PID: ${PAUSED_PARENT_PIDS[*]})..."
+        run_root kill -CONT "${PAUSED_PARENT_PIDS[@]}" 2>/dev/null || true
+    fi
+
     if [[ "$STOPPED_W152D_AGENT" == "true" ]]; then
         log_info "恢复 W152D micro-ROS Agent 守护进程..."
         run_root /usr/local/sbin/w152d-microros-agent start || log_warn "启动 w152d-microros-agent 失败，请手动检查"
     elif [[ -n "$STOPPED_SERVICE" ]]; then
         log_info "恢复 systemd 服务: ${STOPPED_SERVICE}"
         run_root systemctl start "$STOPPED_SERVICE" || log_warn "启动 ${STOPPED_SERVICE} 失败，请手动检查"
-    elif [[ -n "$STOPPED_RAW_CMD" ]]; then
+    elif [[ ${#PAUSED_PARENT_PIDS[@]} -eq 0 && ${#STOPPED_RAW_ARGV[@]} -gt 0 ]]; then
+        log_info "恢复后台 micro_ros_agent 进程: ${STOPPED_RAW_CMD}"
+        if [[ $EUID -eq 0 ]]; then
+            nohup "${STOPPED_RAW_ARGV[@]}" >/dev/null 2>&1 </dev/null &
+        else
+            sudo sh -c 'nohup "$@" >/dev/null 2>&1 </dev/null &' _ "${STOPPED_RAW_ARGV[@]}"
+        fi
+    elif [[ ${#PAUSED_PARENT_PIDS[@]} -eq 0 && -n "$STOPPED_RAW_CMD" ]]; then
         log_warn "之前停止了手动运行的 micro_ros_agent，请按需重新执行:"
         log_warn "  ${STOPPED_RAW_CMD}"
     fi
@@ -331,7 +386,11 @@ PY
 
     FIRMWARE_BIN="${WORK_DIR}/${FW_NAME}"
     log_info "下载固件 ${FW_NAME} (${RESOLVED_TAG})..."
-    curl -fL --progress-bar "$FW_URL" -o "$FIRMWARE_BIN"
+    if [[ -t 1 ]]; then
+        curl -fL --progress-bar "$FW_URL" -o "$FIRMWARE_BIN"
+    else
+        curl -fSL "$FW_URL" -o "$FIRMWARE_BIN"
+    fi
 
     if [[ -n "$SUM_URL" ]]; then
         SUM_FILE="${WORK_DIR}/SHA256SUMS.txt"
@@ -396,12 +455,66 @@ stop_agent_if_needed() {
     if [[ -n "$pids" ]]; then
         local first_pid
         first_pid="$(awk '{print $1}' <<<"$pids")"
+
+        # 优先检测该进程是否由任意 systemd 服务托管（防止杀掉子进程后 1~2 秒内被自动拉起抢占串口）
+        if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system && -r "/proc/${first_pid}/cgroup" ]]; then
+            local owning_unit=""
+            owning_unit="$(grep -oE '[A-Za-z0-9@._-]+\.service' "/proc/${first_pid}/cgroup" | head -n 1 || true)"
+            if [[ -n "$owning_unit" && "$owning_unit" != "bot-rtsp-proxy.service" && "$owning_unit" != "ssh.service" && "$owning_unit" != "sshd.service" ]]; then
+                if systemctl is-active --quiet "$owning_unit" 2>/dev/null; then
+                    log_info "检测到 micro_ros_agent 由 systemd 服务 ${owning_unit} 托管，正在停止该服务..."
+                    run_root systemctl stop "$owning_unit"
+                    STOPPED_SERVICE="$owning_unit"
+                    sleep 1
+                    return 0
+                fi
+            fi
+        fi
+
+        # 若由非 systemd 的父守护脚本拉起（如 while 循环守护脚本），先冻结父进程防止立即复活
+        local ppid=""
+        ppid="$(awk '/^PPid:/ {print $2}' "/proc/${first_pid}/status" 2>/dev/null || true)"
+        if [[ -n "$ppid" && "$ppid" -gt 1 && -r "/proc/${ppid}/cmdline" ]]; then
+            local pcmd
+            pcmd="$(tr '\0' ' ' < "/proc/${ppid}/cmdline" 2>/dev/null || true)"
+            if [[ "$pcmd" == *"micro"* || "$pcmd" == *"agent"* || "$pcmd" == *"robot"* || "$pcmd" == *"ros"* || "$pcmd" == *"w152d"* ]]; then
+                log_info "冻结 micro_ros_agent 守护父进程 (PID: ${ppid}: ${pcmd})"
+                run_root kill -STOP "$ppid" 2>/dev/null || true
+                PAUSED_PARENT_PIDS+=("$ppid")
+            fi
+        fi
+
         if [[ -r "/proc/${first_pid}/cmdline" ]]; then
             STOPPED_RAW_CMD="$(tr '\0' ' ' < "/proc/${first_pid}/cmdline")"
+            STOPPED_RAW_ARGV=()
+            while IFS= read -r -d '' arg; do
+                STOPPED_RAW_ARGV+=("$arg")
+            done < "/proc/${first_pid}/cmdline"
         fi
         log_info "停止运行中的 micro_ros_agent 进程 (PID: ${pids//$'\n'/ })..."
-        kill $pids 2>/dev/null || sudo kill $pids
+        kill $pids 2>/dev/null || sudo kill $pids 2>/dev/null || true
         sleep 1
+    fi
+
+    # 额外检查是否仍有其他进程打开着目标串口，若有则输出日志提示
+    if [[ -n "$PORT" && -e "$PORT" ]]; then
+        local target_real
+        target_real="$(readlink -f "$PORT" 2>/dev/null || echo "$PORT")"
+        local holders=""
+        local fd_link pid_dir pid_num proc_name
+        for fd_link in /proc/[0-9]*/fd/*; do
+            [[ -L "$fd_link" ]] || continue
+            if [[ "$(readlink -f "$fd_link" 2>/dev/null || true)" == "$target_real" ]]; then
+                pid_num="${fd_link#/proc/}"
+                pid_num="${pid_num%%/*}"
+                [[ "$pid_num" == "$$" ]] && continue
+                proc_name="$(tr '\0' ' ' < "/proc/${pid_num}/cmdline" 2>/dev/null | cut -c1-80 || true)"
+                holders+="[PID ${pid_num}] ${proc_name}; "
+            fi
+        done
+        if [[ -n "$holders" ]]; then
+            log_warn "检测到仍有进程占用 ${PORT}: ${holders}"
+        fi
     fi
 }
 
@@ -851,12 +964,25 @@ else
     log_info "开始刷写固件 -> 端口: ${PORT}, 波特率: ${BAUD}, 偏移地址: ${FLASH_OFFSET}"
     log_info "固件文件: ${FIRMWARE_BIN}"
 
+    run_esptool_port() {
+        if [[ -w "$PORT" ]]; then
+            "$@"
+        else
+            log_info "当前用户无 ${PORT} 写权限，使用 sudo 执行烧录..."
+            sudo "$@"
+        fi
+    }
+
     FLASH_CMD=("${ESPTOOL_CMD[@]}" --chip esp32s3 --port "$PORT" --baud "$BAUD" write_flash -z "$FLASH_OFFSET" "$FIRMWARE_BIN")
-    if [[ -w "$PORT" ]]; then
-        "${FLASH_CMD[@]}"
-    else
-        log_info "当前用户无 ${PORT} 写权限，使用 sudo 执行烧录..."
-        sudo "${FLASH_CMD[@]}"
+    if ! run_esptool_port "${FLASH_CMD[@]}"; then
+        FALLBACK_BAUD="$BAUD"
+        if (( FALLBACK_BAUD > 230400 )); then
+            FALLBACK_BAUD="230400"
+        fi
+        log_warn "Stub 压缩大块烧录失败（常见于 CH340 16KB 块丢包），0.5s 后自动切换 --no-stub 1KB 小块稳健模式重试 (${FALLBACK_BAUD} bps)..."
+        sleep 0.5
+        FALLBACK_CMD=("${ESPTOOL_CMD[@]}" --chip esp32s3 --no-stub --port "$PORT" --baud "$FALLBACK_BAUD" write_flash --no-compress "$FLASH_OFFSET" "$FIRMWARE_BIN")
+        run_esptool_port "${FALLBACK_CMD[@]}"
     fi
 fi
 
