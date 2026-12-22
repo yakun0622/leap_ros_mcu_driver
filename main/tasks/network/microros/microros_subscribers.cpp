@@ -1,4 +1,6 @@
 #include "microros_internal.h"
+#include "app_runtime.h"
+#include "board_config.h"
 #include "camera_i2c_client.h"
 #include "cJSON.h"
 #include "esp_system.h"
@@ -78,8 +80,65 @@ static bool handle_wifi_provision_json(const char *text) {
     }
 
     cJSON *cmd_item = cJSON_GetObjectItemCaseSensitive(root, "cmd");
-    if (!cJSON_IsString(cmd_item) || cmd_item->valuestring == nullptr ||
-        strcmp(cmd_item->valuestring, "set_wifi") != 0) {
+    if (!cJSON_IsString(cmd_item) || cmd_item->valuestring == nullptr) {
+        cJSON_Delete(root);
+        return false;
+    }
+
+    const char *cmd = cmd_item->valuestring;
+    if (strcmp(cmd, "wake") == 0) {
+        system_wake_up("ros2_host_info");
+        cJSON_Delete(root);
+        return true;
+    }
+    if (strcmp(cmd, "sleep") == 0) {
+        system_enter_sleep("ros2_host_info");
+        cJSON_Delete(root);
+        return true;
+    }
+    if (strcmp(cmd, "set_sleep_timeout") == 0) {
+        cJSON *timeout_item = cJSON_GetObjectItemCaseSensitive(root, "timeout_s");
+        if (cJSON_IsNumber(timeout_item)) {
+            const int timeout_s = timeout_item->valueint;
+            if (timeout_s <= 0) {
+                system_globals().flags.idle_sleep_timeout_ms = 0;
+            } else {
+                uint32_t ms = static_cast<uint32_t>(timeout_s) * 1000U;
+                if (ms < leap_config::board::kMinIdleSleepTimeoutMs) {
+                    ms = leap_config::board::kMinIdleSleepTimeoutMs;
+                } else if (ms > leap_config::board::kMaxIdleSleepTimeoutMs) {
+                    ms = leap_config::board::kMaxIdleSleepTimeoutMs;
+                }
+                system_globals().flags.idle_sleep_timeout_ms = ms;
+            }
+            system_mark_activity();
+            ESP_LOGI(kTag, "Updated idle sleep timeout to %lu ms",
+                     static_cast<unsigned long>(system_globals().flags.idle_sleep_timeout_ms));
+        }
+        cJSON_Delete(root);
+        return true;
+    }
+    if (strcmp(cmd, "reboot_mcu") == 0) {
+        ESP_LOGW(kTag, "Rebooting MCU via ROS2 host_info command");
+        cJSON_Delete(root);
+        app_runtime_restart_after_delay_ms(300);
+        return true;
+    }
+    if (strcmp(cmd, "reboot_camera") == 0) {
+        const esp_err_t cam_err = camera_i2c_client_reboot();
+        ESP_LOGW(kTag, "Sent I2C REBOOT command to camera (err=%s)", esp_err_to_name(cam_err));
+        cJSON_Delete(root);
+        return true;
+    }
+    if (strcmp(cmd, "reboot_all") == 0) {
+        const esp_err_t cam_err = camera_i2c_client_reboot();
+        ESP_LOGW(kTag, "Rebooting camera (err=%s) and MCU via ROS2 host_info", esp_err_to_name(cam_err));
+        cJSON_Delete(root);
+        app_runtime_restart_after_delay_ms(600);
+        return true;
+    }
+
+    if (strcmp(cmd, "set_wifi") != 0) {
         cJSON_Delete(root);
         return false;
     }

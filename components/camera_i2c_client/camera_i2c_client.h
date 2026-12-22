@@ -40,6 +40,7 @@ esp_err_t camera_i2c_client_read_status(CameraI2cStatus *status);
 esp_err_t camera_i2c_client_refresh_status(CameraI2cStatus *status);
 esp_err_t camera_i2c_client_refresh_status_with_command(const char *command, CameraI2cStatus *status);
 esp_err_t camera_i2c_client_write_command(const char *command);
+esp_err_t camera_i2c_client_reboot(void);
 esp_err_t camera_i2c_client_provision_wifi(
     const char *ssid,
     const char *password,

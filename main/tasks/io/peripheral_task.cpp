@@ -65,16 +65,37 @@ void peripheral_task(void *p) {
     TickType_t press_start_tick = 0;
     TickType_t last_temperature_sample_tick = 0;
     bool wifi_reset_requested = false;
+    bool last_sleep_mode = false;
     temperature_sensor_handle_t temperature_sensor = init_temperature_sensor();
 
     my_servo.SetAngle(servo_cmd.angle);
+    system_mark_activity();
     
     while (1) {
         if (xQueueReceive(system_globals().queues.servo_cmd, &servo_cmd, 0) == pdTRUE) {
             my_servo.SetAngle(servo_cmd.angle);
+            if (!system_globals().flags.sleep_mode) {
+                system_mark_activity();
+            }
         }
 
         const TickType_t now = xTaskGetTickCount();
+        const uint32_t uptime_ms = system_uptime_ms();
+        const uint32_t timeout_ms = system_globals().flags.idle_sleep_timeout_ms;
+        if (!system_globals().flags.sleep_mode &&
+            timeout_ms > 0 &&
+            (uptime_ms - system_globals().flags.last_activity_ms) >= timeout_ms) {
+            system_enter_sleep("idle_timeout");
+        }
+
+        const bool current_sleep_mode = system_globals().flags.sleep_mode;
+        if (current_sleep_mode != last_sleep_mode) {
+            last_sleep_mode = current_sleep_mode;
+            if (!wifi_reset_requested) {
+                status_led.SetMode(current_sleep_mode ? StatusLedMode::kSlowBlink : StatusLedMode::kSolidOn);
+            }
+        }
+
         if ((now - last_temperature_sample_tick) >= kTemperatureSampleTicks) {
             last_temperature_sample_tick = now;
             sample_temperature_sensor(temperature_sensor);
@@ -92,6 +113,8 @@ void peripheral_task(void *p) {
                 if (wifi_reset_requested) {
                     ESP_LOGW(TAG, "Restarting after BOOT Wi-Fi reset.");
                     app_runtime_restart_after_delay_ms(200);
+                } else if (system_globals().flags.sleep_mode) {
+                    system_wake_up("boot_button");
                 }
                 press_start_tick = 0;
                 wifi_reset_requested = false;

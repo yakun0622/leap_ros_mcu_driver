@@ -114,11 +114,37 @@ void lidar_task(void *p) {
     uint32_t last_control_ms = 0;
     uint32_t pwm_duty = kPwmStartupDuty;
     uint32_t last_control_packets = 0;
+    bool was_sleeping = false;
     ESP_LOGI(TAG, "Auto-detect lidar on UART%d RX=%d: STL26=%d, Camsense=%d baud",
              static_cast<int>(net_cfg::kLidarUartPort), static_cast<int>(board_cfg::kLidarRxPin),
              net_cfg::kLidarBaudRate, net_cfg::kCamsenseLidarBaudRate);
 
     while (1) {
+        const bool is_sleeping = system_globals().flags.sleep_mode;
+        if (is_sleeping) {
+            if (!was_sleeping) {
+                was_sleeping = true;
+                pwm_duty = 0;
+                set_lidar_pwm_duty(0);
+                publish_scan(nullptr, 0, 0);
+                ESP_LOGI(TAG, "Lidar motor parked for sleep mode");
+            }
+            vTaskDelay(pdMS_TO_TICKS(200));
+            continue;
+        }
+        if (was_sleeping) {
+            was_sleeping = false;
+            pwm_duty = kPwmStartupDuty;
+            set_lidar_pwm_duty(pwm_duty);
+            uart_flush_input(net_cfg::kLidarUartPort);
+            stl26.Reset();
+            camsense.Reset();
+            detection.Begin(now_ms());
+            last_control_packets = 0;
+            last_control_ms = now_ms();
+            ESP_LOGI(TAG, "Lidar motor resumed from sleep mode");
+        }
+
         uint16_t count = 0;
         const LidarModel previous = detection.DetectedModel();
         const bool probe_stl26 = detection.ProbeModel() == LidarModel::kStl26;

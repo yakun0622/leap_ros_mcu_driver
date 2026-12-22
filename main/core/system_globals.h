@@ -27,6 +27,9 @@ struct SystemFlags {
     volatile bool motion_busy = false;
     volatile bool gamepad_override_active = false;
     volatile uint32_t lidar_scan_sequence = 0;
+    volatile bool sleep_mode = false;
+    volatile uint32_t last_activity_ms = 0;
+    volatile uint32_t idle_sleep_timeout_ms = 300000;
 };
 
 struct RuntimeSettings {
@@ -76,6 +79,10 @@ class SystemGlobals {
 };
 
 SystemGlobals& system_globals();
+uint32_t system_uptime_ms(void);
+void system_mark_activity(void);
+void system_enter_sleep(const char *reason);
+void system_wake_up(const char *reason);
 
 // Task entry declarations.
 void motion_task(void *p);

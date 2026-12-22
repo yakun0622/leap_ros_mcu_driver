@@ -44,6 +44,9 @@ static constexpr float kBatteryPowerGoodVoltageV = 5.2f;
 static constexpr uint32_t kBatteryPowerSettleMs = 500;
 static constexpr uint32_t kBootWifiResetLongPressMs = 3000;
 static constexpr uint32_t kTemperatureSamplePeriodMs = 1000;
+static constexpr uint32_t kDefaultIdleSleepTimeoutMs = 300000;
+static constexpr uint32_t kMinIdleSleepTimeoutMs = 30000;
+static constexpr uint32_t kMaxIdleSleepTimeoutMs = 3600000;
 
 }  // namespace board
 }  // namespace leap_config

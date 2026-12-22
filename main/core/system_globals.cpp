@@ -1,8 +1,13 @@
 #include "system_globals.h"
 
 #include <stdio.h>
+#include "board_config.h"
+#include "esp_log.h"
+#include "esp_timer.h"
 #include "motion_config.h"
 #include "network_config.h"
+
+static const char *kPowerTag = "POWER_STATE";
 
 SystemGlobals::SystemGlobals() {
     namespace motion_cfg = leap_config::motion;
@@ -12,6 +17,8 @@ SystemGlobals::SystemGlobals() {
     snprintf(runtime.device_name, sizeof(runtime.device_name), "%s", "Maturo_UNKNOWN");
     control.speed_pid = {motion_cfg::kDefaultSpeedKp, motion_cfg::kDefaultSpeedKi, motion_cfg::kDefaultSpeedKd};
     control.position_pid = {motion_cfg::kDefaultPositionKp, motion_cfg::kDefaultPositionKi, motion_cfg::kDefaultPositionKd};
+    flags.idle_sleep_timeout_ms = leap_config::board::kDefaultIdleSleepTimeoutMs;
+    flags.last_activity_ms = system_uptime_ms();
 }
 
 SystemGlobals& SystemGlobals::Instance() {
@@ -21,6 +28,33 @@ SystemGlobals& SystemGlobals::Instance() {
 
 SystemGlobals& system_globals() {
     return SystemGlobals::Instance();
+}
+
+uint32_t system_uptime_ms(void) {
+    return static_cast<uint32_t>(esp_timer_get_time() / 1000ULL);
+}
+
+void system_mark_activity(void) {
+    system_globals().flags.last_activity_ms = system_uptime_ms();
+}
+
+void system_enter_sleep(const char *reason) {
+    auto &flags = system_globals().flags;
+    if (!flags.sleep_mode) {
+        flags.sleep_mode = true;
+        flags.motion_busy = false;
+        ESP_LOGI(kPowerTag, "Entering sleep mode (%s)", reason != nullptr ? reason : "unknown");
+    }
+}
+
+void system_wake_up(const char *reason) {
+    auto &flags = system_globals().flags;
+    const bool was_sleeping = flags.sleep_mode;
+    flags.sleep_mode = false;
+    flags.last_activity_ms = system_uptime_ms();
+    if (was_sleeping) {
+        ESP_LOGI(kPowerTag, "Waking up from sleep mode (%s)", reason != nullptr ? reason : "unknown");
+    }
 }
 
 bool SystemGlobals::IsWifiCommModeValid(WifiCommMode mode) {

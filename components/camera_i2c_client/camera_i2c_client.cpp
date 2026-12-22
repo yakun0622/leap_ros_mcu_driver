@@ -486,6 +486,10 @@ esp_err_t camera_i2c_client_write_command(const char *command) {
     return err;
 }
 
+esp_err_t camera_i2c_client_reboot(void) {
+    return camera_i2c_client_write_command("REBOOT");
+}
+
 esp_err_t camera_i2c_client_provision_wifi(
     const char *ssid,
     const char *password,

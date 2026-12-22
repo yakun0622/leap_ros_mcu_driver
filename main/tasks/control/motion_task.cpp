@@ -43,6 +43,21 @@ void motion_task(void *p) {
         }
     };
     
+    auto is_nonzero_motion_cmd = [](const MotionMsg& command) -> bool {
+        if (command.control_mode == 0) {
+            return fabsf(command.target_vx) > 1.0f ||
+                   fabsf(command.target_vy) > 1.0f ||
+                   fabsf(command.target_wz) > 0.01f;
+        }
+        if (command.control_mode == 3) {
+            return fabsf(command.target_motor_v) > 1.0f;
+        }
+        if (command.control_mode == 6) {
+            return fabsf(command.target_vx) > 1.0f || fabsf(command.target_vy) > 1.0f;
+        }
+        return true;
+    };
+
     while (1) {
         xQueuePeek(system_globals().queues.imu_state, &imu_msg, 0);
                  
@@ -50,16 +65,30 @@ void motion_task(void *p) {
         const bool nav_cmd_received = xQueueReceive(system_globals().queues.motion_cmd, &incoming_msg, 0) == pdTRUE;
         if (nav_cmd_received) {
             cmd_msg = incoming_msg;
+            if (!system_globals().flags.sleep_mode && is_nonzero_motion_cmd(incoming_msg)) {
+                system_mark_activity();
+            }
         }
 
         const bool gamepad_override_active = system_globals().flags.gamepad_override_active;
+        if (gamepad_override_active) {
+            if (system_globals().flags.sleep_mode) {
+                system_wake_up("gamepad");
+            } else {
+                system_mark_activity();
+            }
+        }
         if (gamepad_override_active &&
             xQueuePeek(system_globals().queues.gamepad_motion_cmd, &gamepad_cmd, 0) == pdTRUE) {
             active_cmd = gamepad_cmd;
-            apply_command(active_cmd);
+            if (!system_globals().flags.sleep_mode) {
+                apply_command(active_cmd);
+            }
         } else if (nav_cmd_received || was_gamepad_override_active) {
             active_cmd = cmd_msg;
-            apply_command(active_cmd);
+            if (!system_globals().flags.sleep_mode) {
+                apply_command(active_cmd);
+            }
         }
         was_gamepad_override_active = gamepad_override_active;
 
@@ -80,7 +109,7 @@ void motion_task(void *p) {
         }
 
         // 4. 执行物理控制循环
-        if (system_globals().flags.emergency_stop) {
+        if (system_globals().flags.emergency_stop || system_globals().flags.sleep_mode) {
             robot.Stop();
             system_globals().flags.motion_busy = false;
         } else {
@@ -88,6 +117,9 @@ void motion_task(void *p) {
             robot.Update(dt, imu_yaw_rad);
             if (current_mode == 2 && !robot.IsBusy()) {
                 system_globals().flags.motion_busy = false;
+            }
+            if (system_globals().flags.motion_busy) {
+                system_mark_activity();
             }
         }
         

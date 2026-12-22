@@ -59,9 +59,9 @@ static bool build_wifi_config_payload(char *ssid_out, size_t ssid_out_size) {
         camera.valid &&
         camera.stream_url[0] != '\0';
 
-    if (!has_wifi && !has_camera) {
-        return false;
-    }
+    const bool is_sleeping = system_globals().flags.sleep_mode;
+    const uint32_t idle_s = (system_uptime_ms() - system_globals().flags.last_activity_ms) / 1000U;
+    const uint32_t timeout_s = system_globals().flags.idle_sleep_timeout_ms / 1000U;
 
     size_t offset = 0;
     s_wifi_config_data[0] = '\0';
@@ -82,6 +82,16 @@ static bool build_wifi_config_payload(char *ssid_out, size_t ssid_out_size) {
         ok = ok && append_json_escaped(s_wifi_config_data, sizeof(s_wifi_config_data), &offset, camera.mode);
         ok = ok && append_json_literal(s_wifi_config_data, sizeof(s_wifi_config_data), &offset, "\"");
     }
+
+    char power_buf[96] = {};
+    snprintf(
+        power_buf,
+        sizeof(power_buf),
+        ",\"sleep\":%s,\"idle_s\":%lu,\"sleep_timeout_s\":%lu",
+        is_sleeping ? "true" : "false",
+        static_cast<unsigned long>(idle_s),
+        static_cast<unsigned long>(timeout_s));
+    ok = ok && append_json_literal(s_wifi_config_data, sizeof(s_wifi_config_data), &offset, power_buf);
 
     ok = ok && append_json_literal(s_wifi_config_data, sizeof(s_wifi_config_data), &offset, "}");
     if (!ok) {
@@ -235,7 +245,7 @@ void publish_state_timer(rcl_timer_t *timer, int64_t) {
             publish_battery(stamp_ms);
         } else if (slow_slot == 1) {
             publish_ultrasonic(stamp_ms);
-        } else if (slow_slot == 2) {
+        } else if (slow_slot == 2 && !system_globals().flags.sleep_mode) {
             // Send the 1.5 KB scan on its own slow slot so it does not stack
             // with battery, ultrasonic, and wifi_config on the same 20 ms tick.
             publish_scan(stamp_ms);
