@@ -45,15 +45,15 @@ void motion_task(void *p) {
     
     auto is_nonzero_motion_cmd = [](const MotionMsg& command) -> bool {
         if (command.control_mode == 0) {
-            return fabsf(command.target_vx) > 1.0f ||
-                   fabsf(command.target_vy) > 1.0f ||
-                   fabsf(command.target_wz) > 0.01f;
+            return std::fabs(command.target_vx) > 1.0f ||
+                   std::fabs(command.target_vy) > 1.0f ||
+                   std::fabs(command.target_wz) > 0.01f;
         }
         if (command.control_mode == 3) {
-            return fabsf(command.target_motor_v) > 1.0f;
+            return std::fabs(command.target_motor_v) > 1.0f;
         }
         if (command.control_mode == 6) {
-            return fabsf(command.target_vx) > 1.0f || fabsf(command.target_vy) > 1.0f;
+            return std::fabs(command.target_vx) > 1.0f || std::fabs(command.target_vy) > 1.0f;
         }
         return true;
     };

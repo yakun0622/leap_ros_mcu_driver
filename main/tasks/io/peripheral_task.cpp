@@ -92,7 +92,7 @@ void peripheral_task(void *p) {
         if (current_sleep_mode != last_sleep_mode) {
             last_sleep_mode = current_sleep_mode;
             if (!wifi_reset_requested) {
-                status_led.SetMode(current_sleep_mode ? StatusLedMode::kSlowBlink : StatusLedMode::kSolidOn);
+                status_led.SetMode(current_sleep_mode ? StatusLedMode::kSlowBlink : StatusLedMode::kOn);
             }
         }
 
